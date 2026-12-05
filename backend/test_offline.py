@@ -1,107 +1,181 @@
-"""Offline test: fakes the LLM + embeddings so you can verify the plumbing with NO API keys.
-Run from backend/:  python test_offline.py
-"""
-import hashlib
-import math
-import re
-import sys
-from pathlib import Path
+"""Offline tests for the current FastAPI backend. No .env or live services."""
+import asyncio
+import socket
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dotenv
+import httpx
+from fastapi import HTTPException
 
-from app.engines import resilience_engine as res
-from app.engines import schemas as S
-from app.engines.orchestrator import EchoOrchestrator
+def denied(*args, **kwargs):
+    raise AssertionError("A network connection was attempted by an offline test")
+
+def setUpModule():
+    global loop, app, adapter, auth, db_session, retrieval, discovery, review
+    # Windows bootstraps the event loop with a local socket pair before the guard.
+    loop = asyncio.new_event_loop()
+    unittest.addModuleCleanup(loop.close)
+    for target, name in ((socket.socket,"connect"), (socket.socket,"connect_ex"),
+                         (socket,"getaddrinfo"), (socket,"gethostbyname")):
+        guard = patch.object(target, name, new=denied)
+        guard.start()
+        unittest.addModuleCleanup(guard.stop)
+    # Member 1's helpers load dotenv at import; disable it for this process.
+    guard = patch.object(dotenv, "load_dotenv", return_value=False)
+    guard.start()
+    unittest.addModuleCleanup(guard.stop)
+    from app import config
+    config_value = config.Settings(_env_file=None, app_mode="cloud", database_url="",
+                                    supabase_url="", supabase_anon_key="", gemini_api_key="")
+    guard = patch.object(config, "settings", return_value=config_value)
+    guard.start()
+    unittest.addModuleCleanup(guard.stop)
+    from app.main import app
+    from app import backend_adapter as adapter
+    from app.api import auth
+    from app.db import session as db_session
+    from app.engines import retrieval_engine as retrieval, discovery_engine as discovery, review_engine as review
+
+async def api_request(method, path, **kwargs):
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://offline.test") as client:
+        return await client.request(method, path, **kwargs)
+
+def fake_row():
+    return {"document_id":"doc-test","chunk_id":"chunk-test","title":"test.txt",
+            "section":"Test","source_date":"2026-01-01","project_name":"Archived",
+            "content":"The test marker is blue lighthouse.","similarity":0.92}
+
+def actor():
+    return adapter.Actor("test-user", "engineering", False)
+
+class BackendOfflineTests(unittest.TestCase):
+    def test_startup_and_schema(self):
+        for route in ("/", "/docs", "/openapi.json"):
+            with self.subTest(route=route):
+                self.assertEqual(loop.run_until_complete(api_request("GET",route)).status_code,200)
+        schema = loop.run_until_complete(api_request("GET","/openapi.json")).json()
+        for route in ("/api/query/","/api/discovery/check","/api/ingest/","/api/graph/","/api/solutions/"):
+            self.assertIn(route,schema["paths"])
+
+    def test_health_reports_intentional_offline_database(self):
+        r = loop.run_until_complete(api_request("GET","/health"))
+        self.assertEqual(r.status_code,503)
+        self.assertEqual(r.json()["database"],"not_configured")
+
+    def test_protected_routes_reject_missing_token(self):
+        for route in ("/api/ingest/documents","/api/analytics/","/api/graph/","/api/solutions/"):
+            with self.subTest(route=route):
+                self.assertEqual(loop.run_until_complete(api_request("GET",route)).status_code,401)
+        response = loop.run_until_complete(api_request("POST","/api/query/",json={"question":"What is the marker?"}))
+        self.assertEqual(response.status_code,401)
+
+    def test_query_route_returns_citation_without_old_orchestrator(self):
+        row = fake_row()
+        app.dependency_overrides[auth.current_actor] = actor
+        app.dependency_overrides[db_session.get_db] = lambda: None
+        try:
+            with patch.object(retrieval,"search",AsyncMock(return_value=[row])), patch.object(
+                    retrieval,"answer",AsyncMock(side_effect=HTTPException(503))), patch(
+                    "app.api.query.load_edges", AsyncMock(return_value=[])):
+                response = loop.run_until_complete(api_request("POST","/api/query/",json={"question":"What is the marker?"}))
+        finally:
+            app.dependency_overrides.pop(auth.current_actor,None)
+            app.dependency_overrides.pop(db_session.get_db,None)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json()["claims"][0]["citations"][0]["chunk_id"],row["chunk_id"])
+        self.assertEqual(response.json()["mode"],"extractive_fallback")
+        self.assertIn("blue lighthouse",response.json()["answer"])
+
+    def test_empty_query_stays_grounded(self):
+        with patch.object(retrieval,"search",AsyncMock(return_value=[])):
+            claims,_=loop.run_until_complete(adapter.grounded_answer(None,actor(),"Unknown fact?"))
+        self.assertEqual(claims,[])
+
+    def test_discovery_maps_only_eligible_citations(self):
+        row=fake_row()
+        def gate(context,project,candidates):
+            self.assertEqual(project,"New")
+            self.assertEqual(len(candidates),1)
+            return {"alert":{"should_notify":True,
+                             "matched_doc_name":candidates[0]["doc_name"],
+                             "why_relevant":"Matches the synthetic issue."}}
+        with patch.object(retrieval,"search",AsyncMock(return_value=[row])), patch.object(
+                discovery,"discover_forgotten_knowledge",side_effect=gate):
+            result=loop.run_until_complete(adapter.find_alert(None,actor(),"New","Synthetic issue"))
+        self.assertEqual(result["source"]["chunk_id"],row["chunk_id"])
+        with patch.object(retrieval,"search",AsyncMock(return_value=[row])), patch.object(
+                discovery,"discover_forgotten_knowledge",return_value={"alert":{"should_notify":True,"matched_doc_name":"not a candidate"}}):
+            self.assertIsNone(loop.run_until_complete(adapter.find_alert(None,actor(),"New","Synthetic issue")))
+
+    def test_review_preserves_original_and_maps_proposal(self):
+        with patch.object(review,"review_solution",return_value={"review":{
+                "ai_proposed_improvement":"Synthetic proposed fix","original_assessment":"Needs review","scores":{}}}) as provider:
+            result=loop.run_until_complete(adapter.propose_review("Synthetic issue","Original fix","Demo"))
+        self.assertEqual(provider.call_args.args[1],"Original fix")
+        self.assertEqual(provider.call_args.kwargs["project_name"],"Demo")
+        self.assertEqual(result["suggested_fix"],"Synthetic proposed fix")
+
+    def test_analytics_uses_verified_department_scope(self):
+        execute=AsyncMock(return_value=SimpleNamespace(mappings=lambda:SimpleNamespace(one=lambda:{"documents":1,"chunks":2,"projects":1})))
+        result=loop.run_until_complete(adapter.overview(SimpleNamespace(execute=execute),actor()))
+        statement,params=execute.await_args.args
+        self.assertIn("d.department = :department",str(statement))
+        self.assertEqual(params,{"department":"engineering","is_admin":False})
+        self.assertEqual(result["documents"],1)
 
 
-def fake_embed(texts, task_type="RETRIEVAL_DOCUMENT"):
-    out = []
-    for t in texts:
-        v = [0.0] * 64
-        for w in re.findall(r"[a-z0-9]+", t.lower()):
-            v[int(hashlib.md5(w.encode()).hexdigest(), 16) % 64] += 1
-        n = math.sqrt(sum(x * x for x in v)) or 1
-        out.append([x / n for x in v])
-    return out
+class EngineRegressionTests(unittest.TestCase):
+    def test_direct_demo_query_returns_cited_excerpts_without_generation(self):
+        weak_row = dict(fake_row(), chunk_id="weak", similarity=0.19)
+        blank_row = dict(fake_row(), chunk_id="blank", content="  ")
+        row = dict(fake_row(), content="Evidence. " * 100, similarity=0.2)
+        second = dict(fake_row(), chunk_id="second")
+        third = dict(fake_row(), chunk_id="third")
+        rows = [weak_row, blank_row, row, second, third]
+        with patch.object(retrieval, "settings", return_value=SimpleNamespace(app_mode="demo")), patch.object(
+                retrieval, "structured", AsyncMock(side_effect=AssertionError("Generation in demo mode"))):
+            claims = loop.run_until_complete(retrieval.answer("What is the marker?", rows))
+            self.assertEqual(loop.run_until_complete(retrieval.answer("Unknown?", [weak_row])), [])
+        self.assertEqual([c["citations"][0]["chunk_id"] for c in claims], ["chunk-test", "second"])
+        self.assertEqual(claims[0]["text"], row["content"][:600])
+        self.assertEqual(claims[0]["citations"], [retrieval.citation(row)])
 
+    def test_standalone_orchestrator_falls_back_on_generation_failure(self):
+        from app.engines import orchestrator
 
-def fake_generate(prompt, schema, **kw):
-    if schema is S.ExtractedKnowledge:
-        return S.ExtractedKnowledge(
-            summary="Checkout latency fixed with an index.", key_decisions=["Pool size 20"],
-            key_issues=["Slow checkout queries"],
-            nodes=[S.GraphNode(id="Proj Atlas", label="Atlas", type="Project"),
-                   S.GraphNode(id="issue_slow", label="Slow queries", type="Issue"),
-                   S.GraphNode(id="sol_idx", label="B-tree index", type="Solution")],
-            edges=[S.GraphEdge(source="issue_slow", target="sol_idx", relation="SOLVED_BY", context="index fixed it"),
-                   S.GraphEdge(source="issue_slow", target="ghost", relation="AFFECTS", context="dangling")]), "fake"
-    if schema is S.RAGLLMOutput:
-        return S.RAGLLMOutput(answer="An unindexed created_at query caused it.",
-                              citations=[S.LLMCitation(source_id=1, quote="Unindexed queries on orders.created_at"),
-                                         S.LLMCitation(source_id=1, quote="made up quote"),
-                                         S.LLMCitation(source_id=99, quote="bad id")],
-                              has_conflict=False, conflict_note="", confidence=0.9), "fake"
-    if schema is S.SolutionReviewLLM:
-        return S.SolutionReviewLLM(original_assessment="ok", ai_proposed_improvement="check EXPLAIN",
-                                   potential_benefits=["faster"], potential_risks=["write cost"], feasibility_notes="cheap",
-                                   scores=S.SolutionScores(correctness=7, performance=6, maintainability=8, security=8),
-                                   validation_status="Low risk - review recommended", related_source_ids=[1, 42]), "fake"
-    if schema is S.DiscoveryLLMOutput:
-        return S.DiscoveryLLMOutput(should_notify=True, relevance_score=0.9, matched_source_id=1,
-                                    why_relevant="same slow query pattern", recommended_action="add index"), "fake"
-    if schema is S.DecisionAnalysis:
-        return S.DecisionAnalysis(topic_summary="t", decisions=[S.DecisionRecord(decision="pool 20", source_id=1, date_hint="2025", status="Active")],
-                                  conflicts=[], current_position="pool 20"), "fake"
-    raise AssertionError(schema)
+        row = fake_row()
+        question = "What is the marker?"
+        with patch.object(orchestrator, "search", AsyncMock(return_value=[row])) as search, patch.object(
+                retrieval, "structured", AsyncMock(side_effect=HTTPException(503))):
+            claims, mode = loop.run_until_complete(orchestrator.grounded_answer(None, actor(), question))
+        search.assert_awaited_once_with(None, actor(), question)
+        self.assertEqual(mode, "extractive_fallback")
+        self.assertEqual(claims, [{"text": row["content"], "citations": [retrieval.citation(row)]}])
 
+    def test_standalone_orchestrator_preserves_unexpected_http_errors(self):
+        from app.engines import orchestrator
 
-res.embed_texts = fake_embed
-res.embed_documents = lambda t: fake_embed(t)
-res.embed_query = lambda t: fake_embed([t])[0]
-res.generate_structured = fake_generate
+        with patch.object(orchestrator, "search", AsyncMock(return_value=[fake_row()])), patch.object(
+                retrieval, "structured", AsyncMock(side_effect=HTTPException(422))):
+            with self.assertRaises(HTTPException) as error:
+                loop.run_until_complete(orchestrator.grounded_answer(None, actor(), "What is the marker?"))
+        self.assertEqual(error.exception.status_code, 422)
 
-DOC = """Post-Mortem: Checkout API Timeout (Project Atlas).
-Issue: Unindexed queries on orders.created_at caused 7s latency spikes during flash sales.
-Fix: Added a B-tree index on orders(created_at) and connection pooling.
-Decision: standardize on pool max_size=20."""
+    def test_decision_conflicts_keep_sources_and_ignore_unrelated_edges(self):
+        from app.engines import decision_engine
 
-from app.engines import config
-config.DISCOVERY_THRESHOLD = 0.3  # fake embeddings score lower than real ones
+        supersedes = {"id": "e1", "relation": "SUPERSEDES", "chunk_id": "rfc"}
+        contradicts = {"relation": "CONTRADICTS", "source": "new", "target": "old", "context": "Different policy"}
+        extra_evidence = dict(supersedes, id="e2", chunk_id="minutes")
+        unrelated = {"id": "e3", "relation": "SOLVED_BY"}
+        edges = [supersedes, contradicts, supersedes.copy(), unrelated, {}, extra_evidence]
+        expected = [supersedes, contradicts, extra_evidence]
+        self.assertEqual(decision_engine.graph_conflicts(edges), expected)
+        self.assertEqual(adapter.decision_links(edges), expected)
+        self.assertEqual(decision_engine.graph_conflicts([]), [])
 
-o = EchoOrchestrator()
-ing = o.ingest(DOC, "atlas_pm.md", "Project Atlas", department="Engineering")
-assert ing["chunks"] and not ing["knowledge_extraction_failed"]
-ids = {n["id"] for n in ing["knowledge"]["nodes"]}
-assert "proj_atlas" in ids or any(n["type"] == "Project" for n in ing["knowledge"]["nodes"])
-assert all(e["target"] != "ghost" for e in ing["knowledge"]["edges"]), "dangling edge kept"
-
-eng = S.UserContext(user_id="u1", role="Employee", department="Engineering")
-hr = S.UserContext(user_id="u2", role="Employee", department="HR")
-r = o.ask("What caused checkout latency?", user=eng)
-assert r["answer"] and len(r["citations"]) == 2, r
-assert r["citations"][0]["verified"] is True and r["citations"][1]["verified"] is False
-r2 = o.ask("What caused checkout latency?", user=hr)
-assert r2["answer"] == "Insufficient organizational memory", "RBAC leak"
-
-rv = o.review_fix("slow query", "added index", "8s->3s", "PostgreSQL", project_name="CMS", user=eng)
-assert rv["review"]["validation_status"] == "Requires testing"
-assert rv["three_tier_record"]["verified"]["status"] == "Not verified"
-
-al = o.check_forgotten_knowledge("Slow queries unindexed orders created_at checkout latency spikes", "Billing", user=eng)
-print("alert:", al and (al["alert"]["matched_doc_name"], al["alert"]["similarity"]))
-assert al and al["alert"]["matched_project"] == "Project Atlas"
-assert o.check_forgotten_knowledge("Slow queries unindexed orders created_at latency", "Project Atlas", user=eng) is None
-assert o.check_forgotten_knowledge("Slow queries unindexed orders created_at latency", "Billing", dismissed_doc_names={"atlas_pm.md"}, user=eng) is None
-
-g = o.graph()
-assert g["nodes"] and g["links"]
-print("decisions:", o.analyze_decisions("pool size", user=eng)["current_position"])
-print("analytics:", o.analytics()["total_queries"], "queries")
-
-# Degraded mode when every provider is down
-def boom(*a, **k):
-    raise res.AllProvidersFailed("down")
-res.generate_structured = boom
-d = o.ask("What caused checkout latency?", user=eng)
-assert d.get("degraded") and d["citations"]
-print("OFFLINE TESTS PASSED")
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

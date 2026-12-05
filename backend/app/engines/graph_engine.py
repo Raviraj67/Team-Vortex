@@ -4,6 +4,22 @@ from app.config import settings
 from app.db.models import Extraction, Link
 from app.engines.providers import structured
 
+def conflict_edges(edges: list[dict]) -> list[dict]:
+    """Keep decision relations and their provenance; deduplicate only by explicit edge ID."""
+    found = []
+    seen = set()
+    for edge in edges:
+        if edge.get("relation") not in ("SUPERSEDES", "CONTRADICTS"):
+            continue
+        edge_id = edge.get("id")
+        if edge_id is not None:
+            if edge_id in seen:
+                continue
+            seen.add(edge_id)
+        found.append(edge)
+    return found
+
+
 async def extract(content: str):
     if settings().app_mode == "demo":
         # Syntax in samples: EDGE: Decision:New | SUPERSEDES | Decision:Old

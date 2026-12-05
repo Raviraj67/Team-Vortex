@@ -39,6 +39,18 @@ async def search(db, actor, value, project=None):
 def citation(row):
     return {k: row[k] for k in ("document_id", "chunk_id", "title", "section", "source_date")}
 
+def extractive_answer(rows):
+    """Return up to two cited excerpts from ranked, permission-filtered search results."""
+    claims = []
+    for row in rows:
+        if not float(row["similarity"]) >= 0.2 or not row["content"].strip():
+            continue
+        claims.append({"text": row["content"][:600], "citations": [citation(row)]})
+        if len(claims) == 2:
+            break
+    return claims
+
+
 async def answer(question, rows, history=()):
     if not rows:
         return []

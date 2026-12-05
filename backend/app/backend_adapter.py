@@ -43,8 +43,8 @@ async def overview(db, actor):
     return dict(result.mappings().one())
 
 def decision_links(edges):
-    # Only show decision links with a concrete source from the cited chunks.
-    return list({e["id"]: e for e in edges if e["relation"] in ("SUPERSEDES", "CONTRADICTS")}.values())
+    from app.engines.graph_engine import conflict_edges
+    return conflict_edges(edges)
 
 async def find_alert(db, actor, project, context):
     from app.engines.retrieval_engine import citation, search
@@ -96,17 +96,14 @@ async def propose_review(problem, fix, project="Unknown"):
             **(review.get("scores") or {})}
 
 async def grounded_answer(db, actor, question, history=()):
-    from app.engines.retrieval_engine import answer, citation, search
+    from app.engines.retrieval_engine import answer, extractive_answer, search
     last_user = next((t.content for t in reversed(history) if t.role == "user"), "")
     rows = await search(db, actor, f"{last_user}\n{question}".strip())
-    def excerpts():
-        return [{"text": row["content"][:600], "citations": [citation(row)]}
-                for row in [r for r in rows if float(r["similarity"]) >= 0.2][:2]]
     if settings().app_mode == "demo":
-        return excerpts(), "extractive_demo"
+        return extractive_answer(rows), "extractive_demo"
     try:
         return await answer(question, rows, history), "grounded_generation"
     except HTTPException as error:
         if error.status_code not in (502, 503):
             raise
-        return excerpts(), "extractive_fallback"
+        return extractive_answer(rows), "extractive_fallback"
