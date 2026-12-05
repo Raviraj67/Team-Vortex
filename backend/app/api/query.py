@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends
 from app.api.auth import current_actor
 from app.db.models import Query
 from app.db.session import get_db
-from app.engines.orchestrator import grounded_answer
-from app.engines.decision_engine import decision_links
+from app.backend_adapter import grounded_answer
+from app.backend_adapter import decision_links
 from app.api.graph import load_edges
 
 router = APIRouter(prefix="/api/query", tags=["query"])

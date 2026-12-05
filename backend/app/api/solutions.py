@@ -5,7 +5,7 @@ from sqlalchemy import text
 from app.api.auth import current_actor
 from app.db.models import SolutionCreate, Verification
 from app.db.session import get_db
-from app.engines.review_engine import propose_review
+from app.backend_adapter import propose_review
 
 router = APIRouter(prefix="/api/solutions", tags=["solutions"])
 
@@ -19,13 +19,13 @@ async def admin_actor(actor=Depends(current_actor)):
 async def run_review(db, solution_id):
     """Echo Improve: writes ONLY ai_proposed_fix; original_fix is never modified."""
     row = (await db.execute(text("""
-        SELECT problem_description, original_fix FROM solutions WHERE id=:id AND status='pending'
+        SELECT project_name, problem_description, original_fix FROM solutions WHERE id=:id AND status='pending'
     """), {"id": solution_id})).mappings().one_or_none()
     if row is None:
         raise HTTPException(404, "Pending solution not found")
     original = dict(row)
     await db.rollback()
-    proposed = await propose_review(original["problem_description"], original["original_fix"])
+    proposed = await propose_review(original["problem_description"], original["original_fix"], original["project_name"])
     async with db.begin():
         result = (await db.execute(text("""
             UPDATE solutions SET ai_proposed_fix=CAST(:proposal AS jsonb)

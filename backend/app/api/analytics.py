@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from app.api.auth import current_actor
 from app.db.session import get_db
-from app.engines.analytics_engine import overview
+from app.backend_adapter import overview
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 

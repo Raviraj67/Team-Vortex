@@ -4,7 +4,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import httpx
 from app.config import settings
 
-from app.engines.enterprise_engine import Actor, scope
+from app.backend_adapter import Actor, scope
 
 bearer = HTTPBearer(auto_error=False)
 

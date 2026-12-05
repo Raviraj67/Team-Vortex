@@ -4,8 +4,8 @@ from sqlalchemy import text
 from app.api.auth import current_actor, scope
 from app.db.models import Feedback, RadarCheck
 from app.db.session import get_db
-from app.engines.enterprise_engine import DOCUMENT_ACCESS as ACCESS
-from app.engines.discovery_engine import find_alert
+from app.backend_adapter import DOCUMENT_ACCESS as ACCESS
+from app.backend_adapter import find_alert
 
 router = APIRouter(prefix="/api/discovery", tags=["discovery"])
 

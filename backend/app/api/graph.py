@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import bindparam, text
 from app.api.auth import current_actor, scope
 from app.db.session import get_db
-from app.engines.enterprise_engine import DOCUMENT_ACCESS as ACCESS
+from app.backend_adapter import DOCUMENT_ACCESS as ACCESS
 
 router = APIRouter(prefix="/api/graph", tags=["graph"])
 

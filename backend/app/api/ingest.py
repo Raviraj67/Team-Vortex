@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import text
 from app.api.auth import current_actor, scope
-from app.engines.enterprise_engine import DOCUMENT_ACCESS as ACCESS
+from app.backend_adapter import DOCUMENT_ACCESS as ACCESS
 from app.db.session import get_db
 from app.engines.graph_engine import extract
 from app.engines.memory_engine import MAX_BYTES, parse

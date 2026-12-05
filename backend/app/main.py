@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from app.api import analytics, discovery, graph, ingest, query, solutions
 from app.config import settings
 from app.db.session import engine
-from app.engines.resilience_engine import check_database
+from app.backend_adapter import check_database
 
 app = FastAPI(title="Project Echo API", description="Organizational knowledge and Echo Radar", version="1.0.0")
 app.add_middleware(CORSMiddleware,
