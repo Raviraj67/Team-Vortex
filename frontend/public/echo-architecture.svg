@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" fill="none">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="72%">
+      <stop offset="0%" stop-color="#191614"/>
+      <stop offset="55%" stop-color="#0e0f12"/>
+      <stop offset="100%" stop-color="#090a0c"/>
+    </radialGradient>
+    <linearGradient id="edgeCopper" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e07a38" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#71717a" stop-opacity="0.3"/>
+    </linearGradient>
+    <linearGradient id="edgeOchre" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#d99b26" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#dc4e42" stop-opacity="0.6"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="1600" height="900" fill="url(#bg)"/>
+  <g opacity="0.1" stroke="#a1a1aa" stroke-width="1">
+    <path d="M0 150H1600M0 300H1600M0 450H1600M0 600H1600M0 750H1600"/>
+    <path d="M200 0V900M400 0V900M600 0V900M800 0V900M1000 0V900M1200 0V900M1400 0V900"/>
+  </g>
+  <g stroke="url(#edgeCopper)" stroke-width="2">
+    <line x1="800" y1="450" x2="430" y2="260"/>
+    <line x1="800" y1="450" x2="1180" y2="250"/>
+    <line x1="800" y1="450" x2="460" y2="660"/>
+    <line x1="800" y1="450" x2="1150" y2="670"/>
+    <line x1="430" y1="260" x2="260" y2="440"/>
+    <line x1="1180" y1="250" x2="1340" y2="470"/>
+    <line x1="460" y1="660" x2="800" y2="740"/>
+    <line x1="1150" y1="670" x2="800" y2="740"/>
+  </g>
+  <line x1="430" y1="260" x2="1180" y2="250" stroke="url(#edgeOchre)" stroke-width="2.5" stroke-dasharray="10 8"/>
+  <g filter="url(#glow)">
+    <circle cx="800" cy="450" r="32" fill="#e07a38" fill-opacity="0.2" stroke="#e07a38" stroke-width="2.5"/>
+    <circle cx="800" cy="450" r="11" fill="#f4f4f5"/>
+    <circle cx="430" cy="260" r="21" fill="#6c8ebf" fill-opacity="0.22" stroke="#6c8ebf" stroke-width="2"/>
+    <circle cx="1180" cy="250" r="21" fill="#34a875" fill-opacity="0.22" stroke="#34a875" stroke-width="2"/>
+    <circle cx="460" cy="660" r="19" fill="#d99b26" fill-opacity="0.22" stroke="#d99b26" stroke-width="2"/>
+    <circle cx="1150" cy="670" r="19" fill="#e5e7eb" fill-opacity="0.16" stroke="#a1a1aa" stroke-width="2"/>
+    <circle cx="260" cy="440" r="13" fill="#e07a38" fill-opacity="0.22" stroke="#f09b63" stroke-width="1.5"/>
+    <circle cx="1340" cy="470" r="13" fill="#dc4e42" fill-opacity="0.22" stroke="#f0837a" stroke-width="1.5"/>
+    <circle cx="800" cy="740" r="15" fill="#34a875" fill-opacity="0.22" stroke="#5fd19d" stroke-width="1.5"/>
+  </g>
+  <circle cx="800" cy="450" r="180" stroke="#e07a38" stroke-opacity="0.16" stroke-dasharray="6 10"/>
+  <circle cx="800" cy="450" r="310" stroke="#a1a1aa" stroke-opacity="0.12" stroke-dasharray="4 12"/>
+</svg>
