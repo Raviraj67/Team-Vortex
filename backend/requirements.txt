@@ -10,4 +10,5 @@ python-multipart
 python-dotenv
 google-genai
 groq
+httpx
 pypdf

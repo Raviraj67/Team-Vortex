@@ -53,15 +53,51 @@ async def embed(value: str, *, query: bool = False) -> list[float]:
     return vector
 
 async def structured(system: str, payload: str, result_type):
-    result = await gemini(settings().gemini_model, "generateContent", {
-        "systemInstruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": [{"text": payload}]}],
-        "generationConfig": {"responseMimeType": "application/json",
-                             "responseJsonSchema": result_type.model_json_schema()},
-    })
-    try:
-        parts = result["candidates"][0]["content"]["parts"]
-        content = "".join(p.get("text", "") for p in parts if not p.get("thought", False))
-        return result_type.model_validate_json(content)
-    except (KeyError, IndexError, ValueError, TypeError):
-        raise HTTPException(502, "AI provider did not return the expected response") from None
+    cfg = settings()
+    last_error: HTTPException | None = None
+    if cfg.gemini_api_key:
+        try:
+            result = await gemini(cfg.gemini_model, "generateContent", {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": payload}]}],
+                "generationConfig": {"responseMimeType": "application/json",
+                                     "responseJsonSchema": result_type.model_json_schema()},
+            })
+            parts = result["candidates"][0]["content"]["parts"]
+            content = "".join(p.get("text", "") for p in parts if not p.get("thought", False))
+            return result_type.model_validate_json(content)
+        except HTTPException as exc:
+            last_error = exc
+        except (KeyError, IndexError, ValueError, TypeError):
+            last_error = HTTPException(502, "AI provider did not return the expected response")
+    else:
+        last_error = HTTPException(503, "Gemini is not configured")
+
+    if cfg.groq_api_key:
+        import json
+        schema_prompt = (
+            f"{payload}\n\nReturn ONLY one valid JSON object matching this JSON schema:\n"
+            f"{json.dumps(result_type.model_json_schema())}"
+        )
+        try:
+            async with httpx.AsyncClient(timeout=35) as client:
+                response = await client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {cfg.groq_api_key}"},
+                    json={
+                        "model": cfg.groq_model,
+                        "messages": [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": schema_prompt},
+                        ],
+                        "response_format": {"type": "json_object"},
+                        "temperature": 0.2,
+                    },
+                )
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"]
+            return result_type.model_validate_json(content)
+        except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError):
+            raise HTTPException(503, "AI provider temporarily unavailable") from None
+
+    raise last_error

@@ -57,7 +57,7 @@ class BackendOfflineTests(unittest.TestCase):
             with self.subTest(route=route):
                 self.assertEqual(loop.run_until_complete(api_request("GET",route)).status_code,200)
         schema = loop.run_until_complete(api_request("GET","/openapi.json")).json()
-        for route in ("/api/query/","/api/discovery/check","/api/ingest/","/api/graph/","/api/solutions/"):
+        for route in ("/api/query/","/api/discovery/check","/api/ingest/","/api/graph/","/api/solutions/","/api/resilience/"):
             self.assertIn(route,schema["paths"])
 
     def test_health_reports_intentional_offline_database(self):

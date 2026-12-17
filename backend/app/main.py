@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from app.api import analytics, discovery, graph, ingest, query, solutions
+from app.api import analytics, discovery, graph, ingest, query, resilience, solutions
 from app.config import settings
 from app.db.session import engine
 from app.backend_adapter import check_database
@@ -10,7 +10,7 @@ app = FastAPI(title="Project Echo API", description="Organizational knowledge an
 app.add_middleware(CORSMiddleware,
     allow_origins=[x.strip() for x in settings().cors_origins.split(",") if x.strip()],
     allow_methods=["GET","POST","PATCH"], allow_headers=["Authorization","Content-Type"])
-for module in (ingest, query, graph, discovery, solutions, analytics):
+for module in (ingest, query, graph, discovery, solutions, analytics, resilience):
     app.include_router(module.router)
 
 @app.get("/")
